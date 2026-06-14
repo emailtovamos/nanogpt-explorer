@@ -1,0 +1,443 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>nanoGPT · the forward pass</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{
+  --ink:#0B0E14; --panel:#141B27; --raised:#1A2233; --surface:#0F141E; --tile:#10151F;
+  --paper:#E8EDF5; --paper-dim:#A2AEC4; --paper-faint:#67748C;
+  --line:rgba(255,255,255,.10); --line2:rgba(255,255,255,.20);
+  --attn:#8B86FF; --mlp:#34D399; --amb:#F5A524; --ambd:#C98A1F; --slate:#8896AE;
+  --amb-glow:rgba(245,165,36,.7);
+  --tile-cur:#141C2A; --tile-hot:#17212F; --group-bg:rgba(255,255,255,.018);
+  --bg-glow:radial-gradient(900px 480px at 80% -8%, rgba(139,134,255,.07), transparent 70%),radial-gradient(760px 420px at -5% 4%, rgba(52,211,153,.05), transparent 70%);
+  /* compatibility tokens consumed by the shared SVG/visual renderers */
+  --color-text-primary:var(--paper); --color-text-secondary:var(--paper-dim); --color-text-tertiary:var(--paper-faint);
+  --color-text-info:var(--attn);
+  --color-border-secondary:var(--line2); --color-border-tertiary:var(--line);
+  --color-background-primary:var(--surface); --color-background-secondary:var(--raised);
+  --font-display:'Space Grotesk',system-ui,sans-serif;
+  --font-sans:'Inter',system-ui,sans-serif;
+  --font-mono:'JetBrains Mono',ui-monospace,'SFMono-Regular',monospace;
+  --border-radius-md:8px; --border-radius-lg:12px;
+}
+:root[data-theme="light"]{
+  --ink:#F5F7FB; --panel:#FFFFFF; --raised:#EEF2F8; --surface:#EDF1F7; --tile:#FFFFFF;
+  --paper:#171C28; --paper-dim:#515F79; --paper-faint:#8190A6;
+  --line:rgba(15,23,42,.12); --line2:rgba(15,23,42,.20);
+  --attn:#5B4EE6; --mlp:#0E9F6E; --amb:#D97706; --ambd:#B45309; --slate:#5E6B85;
+  --amb-glow:rgba(217,119,6,.42);
+  --tile-cur:#F3F6FD; --tile-hot:#E9EFFB; --group-bg:rgba(15,23,42,.025);
+  --bg-glow:radial-gradient(900px 480px at 82% -8%, rgba(91,78,230,.06), transparent 70%),radial-gradient(760px 420px at -5% 2%, rgba(14,159,110,.05), transparent 70%);
+}
+*{box-sizing:border-box}
+html{color-scheme:light dark}
+body{margin:0;background:var(--ink);color:var(--paper);font-family:var(--font-sans);
+  -webkit-font-smoothing:antialiased;line-height:1.5;
+  background-image:var(--bg-glow);transition:background-color .3s ease;}
+.wrap{position:relative;max-width:1220px;margin:0 auto;padding:40px 26px 64px}
+
+/* emulate the few icon glyphs the shared renderers reference */
+.ti{font-style:normal;font-family:var(--font-mono)}
+.ti-arrow-right::before{content:'→'}
+.ti-arrow-down::before{content:'↓'}
+
+/* ---------- header ---------- */
+.topbar{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:14px}
+.theme-toggle{display:inline-flex;align-items:center;gap:8px;background:var(--surface);
+  border:1px solid var(--line2);color:var(--paper-dim);border-radius:999px;padding:7px 14px;
+  font-family:var(--font-mono);font-size:12px;letter-spacing:.02em;cursor:pointer;line-height:1;
+  transition:border-color .18s ease,color .18s ease,background .18s ease,transform .18s ease}
+.theme-toggle:hover{border-color:var(--paper-faint);color:var(--paper);transform:translateY(-1px)}
+.theme-toggle:focus-visible{outline:2px solid var(--attn);outline-offset:2px}
+.theme-toggle svg{display:block}
+.head{margin-bottom:34px;max-width:760px}
+.eyebrow{font-family:var(--font-mono);font-size:12px;letter-spacing:.18em;color:var(--paper-faint);text-transform:uppercase}
+.title{font-family:var(--font-display);font-weight:700;font-size:clamp(28px,4.4vw,46px);line-height:1.04;letter-spacing:-.02em;margin:14px 0 0;color:var(--paper)}
+.title .stream{color:var(--amb)}
+.lede{font-size:15.5px;color:var(--paper-dim);margin:16px 0 0;max-width:660px}
+.chips-row{display:flex;flex-wrap:wrap;gap:6px;margin-top:22px}
+.kchip{font-family:var(--font-mono);font-size:11.5px;color:var(--paper-dim);background:var(--surface);border:1px solid var(--line);border-radius:7px;padding:4px 9px}
+.kchip b{color:var(--paper);font-weight:500}
+.legend{display:flex;flex-wrap:wrap;gap:18px;margin-top:14px;font-size:12.5px;color:var(--paper-faint)}
+.legend span{display:inline-flex;align-items:center;gap:7px}
+.ldot{width:9px;height:9px;border-radius:50%}
+
+/* ---------- worked example strip ---------- */
+.example{margin:0 0 30px;border:1px solid var(--line);border-radius:16px;background:var(--panel);
+  padding:18px 22px;display:grid;grid-template-columns:auto auto 1fr;gap:26px;align-items:center}
+.ex-eyebrow{font-family:var(--font-mono);font-size:10.5px;letter-spacing:.12em;text-transform:uppercase;color:var(--paper-faint);margin-bottom:11px}
+.ex-toks{display:flex;gap:8px;align-items:stretch}
+.tok{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;background:var(--surface);
+  border:1px solid var(--line);border-radius:10px;padding:8px 12px;min-width:48px}
+.tok .w{font-family:var(--font-display);font-size:15px;font-weight:600;color:var(--paper);line-height:1}
+.tok .id{font-family:var(--font-mono);font-size:11px;color:var(--paper-faint)}
+.ex-sub{font-family:var(--font-mono);font-size:11px;color:var(--paper-faint);margin-top:10px}
+.ex-arrow{display:flex;flex-direction:column;align-items:center;gap:6px;color:var(--paper-faint)}
+.ex-arrow .lab{font-family:var(--font-mono);font-size:10px;letter-spacing:.06em;white-space:nowrap}
+.ex-pred{min-width:0}
+.pred-head{display:flex;align-items:baseline;gap:10px;margin-bottom:11px}
+.pred-tok{display:inline-flex;align-items:baseline;gap:8px;background:color-mix(in srgb, var(--amb) 13%, transparent);
+  border:1px solid color-mix(in srgb, var(--amb) 45%, transparent);border-radius:10px;padding:5px 12px}
+.pred-tok .w{font-family:var(--font-display);font-size:19px;font-weight:700;color:var(--amb);line-height:1}
+.pred-tok .id{font-family:var(--font-mono);font-size:11px;color:var(--ambd)}
+.pred-caption{font-size:12.5px;color:var(--paper-dim)}
+.pred-caption b{color:var(--paper);font-weight:600}
+.ranks{display:flex;flex-direction:column;gap:5px;max-width:430px}
+.rank{display:grid;grid-template-columns:78px 1fr 38px;align-items:center;gap:10px;font-family:var(--font-mono);font-size:11.5px;color:var(--paper-dim)}
+.rank .rw{text-align:right;white-space:nowrap}
+.rank .rid{color:var(--paper-faint);font-size:10px}
+.rbar-wrap{height:9px;background:var(--surface);border-radius:5px;overflow:hidden}
+.rbar{height:100%;border-radius:5px}
+.rank .rp{text-align:right;color:var(--paper-faint)}
+.ranks-note{font-family:var(--font-mono);font-size:10.5px;color:var(--paper-faint);margin-top:7px}
+@media (max-width:760px){
+  .example{grid-template-columns:1fr;gap:16px;justify-items:start}
+  .ex-arrow{flex-direction:row;gap:9px}
+  .ex-arrow svg{transform:rotate(90deg)}
+}
+
+/* ---------- layout ---------- */
+.layout{display:grid;grid-template-columns:minmax(300px,1.04fr) minmax(290px,0.96fr);gap:30px;align-items:start}
+
+/* ---------- left: the full visual ---------- */
+.col-full{position:relative}
+.spine{position:absolute;left:6px;top:10px;bottom:10px;width:2px;background:linear-gradient(180deg,var(--line2),var(--line));border-radius:2px}
+.flowdot{position:absolute;left:2px;top:0;width:10px;height:10px;border-radius:50%;background:var(--amb);box-shadow:0 0 12px 1px var(--amb-glow);opacity:0;z-index:2}
+.col-inner{position:relative;padding-left:24px}
+
+.tile{position:relative;border:1px solid var(--line);border-radius:11px;background:var(--tile);
+  padding:10px 12px;margin:9px 0;cursor:pointer;opacity:1;
+  transition:opacity .2s ease,filter .2s ease,border-color .2s ease,background .2s ease,transform .2s ease;}
+.tile:focus-visible{outline:2px solid var(--attn);outline-offset:2px}
+.t-head{display:flex;align-items:center;gap:9px;margin-bottom:9px}
+.t-name{font-size:13.5px;color:var(--paper);font-weight:500;flex:1;line-height:1.15}
+.t-shape{font-family:var(--font-mono);font-size:10.5px;color:var(--paper-faint);white-space:nowrap}
+.t-viz{min-height:20px}
+.fdot{width:9px;height:9px;border-radius:50%;flex:none}
+.fop{font-size:14px;line-height:1;color:var(--slate);flex:none;width:10px;text-align:center}
+.bx{font-family:var(--font-mono);font-size:11px;color:var(--paper-dim);background:var(--surface);border:1px solid var(--line2);border-radius:20px;padding:1px 8px}
+
+/* current (persistent) + hot (under pointer) */
+.tile.cur{border-color:var(--line2);background:var(--tile-cur)}
+.tile.cur::before{content:'';position:absolute;left:-1px;top:11px;bottom:11px;width:3px;background:var(--amb);border-radius:3px}
+.col-full.spotlight .tile{opacity:.32;filter:grayscale(.5)}
+.col-full.spotlight .tile.hot{opacity:1;filter:none;border-color:var(--line2);background:var(--tile-hot);transform:translateX(2px)}
+
+/* block grouping */
+.bgroup{position:relative;border:1px solid var(--line2);border-radius:14px;padding:8px 10px 4px;margin:10px 0;
+  background:var(--group-bg)}
+.bgroup::before{content:'';position:absolute;left:-1px;top:14px;bottom:14px;width:3px;background:var(--amb);opacity:.45;border-radius:3px}
+.bhead .t-name{font-family:var(--font-display);font-weight:600}
+.region{border:1px dashed var(--line2);border-radius:11px;padding:2px 9px 6px;margin:6px 2px}
+.rlabel{font-family:var(--font-mono);font-size:10.5px;letter-spacing:.05em;color:var(--attn);margin:6px 2px 2px}
+
+/* ---------- right: detail ---------- */
+.col-detail{position:sticky;top:18px;align-self:start;background:var(--panel);border:1px solid var(--line);
+  border-radius:16px;padding:20px 22px;min-height:340px}
+.d-eyebrow{font-family:var(--font-mono);font-size:11px;letter-spacing:.1em;text-transform:uppercase;margin-bottom:8px}
+.d-title{font-family:var(--font-display);font-size:19px;font-weight:600;color:var(--paper);letter-spacing:-.01em;line-height:1.2}
+.d-shape{display:inline-block;font-family:var(--font-mono);font-size:12.5px;color:var(--paper-dim);margin-top:7px}
+.d-shape .ar{color:var(--paper-faint);margin:0 7px}
+.code{margin:14px 0;background:var(--surface);border:1px solid var(--line);border-radius:10px;
+  padding:12px 14px;overflow-x:auto;font-family:var(--font-mono);font-size:12.5px;line-height:1.6;white-space:pre;color:var(--paper)}
+.kw{color:var(--attn)} .st{color:var(--mlp)} .cm{color:var(--paper-faint);font-style:italic}
+.d-explain{font-size:14.5px;line-height:1.62;color:var(--paper-dim);margin:14px 0 0}
+.d-explain b{color:var(--paper);font-weight:600}
+.extra{margin-top:18px}
+.chip{font-family:var(--font-mono);font-size:11px;background:var(--surface);border:1px solid var(--line);
+  border-radius:6px;padding:3px 7px;color:var(--paper-dim);white-space:nowrap}
+.mini-note{font-size:12.5px;color:var(--paper-faint);margin-top:10px;line-height:1.55}
+.ascii{font-family:var(--font-mono);font-size:11.5px;line-height:1.5;color:var(--paper-dim);
+  background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:13px 15px;
+  overflow-x:auto;white-space:pre;margin:16px 0 0}
+.hint{font-size:12.5px;color:var(--paper-faint);margin:14px 0 0}
+
+/* footer */
+.foot{margin-top:30px;padding-top:18px;border-top:1px solid var(--line);font-size:12.5px;color:var(--paper-faint)}
+.foot a{color:var(--paper-dim);text-decoration:none;border-bottom:1px solid var(--line2)}
+
+@media (max-width:820px){
+  .layout{grid-template-columns:1fr;gap:18px}
+  .col-detail{position:static}
+}
+@media (prefers-reduced-motion: no-preference){
+  .flowdot{animation:flow 5s cubic-bezier(.5,0,.5,1) infinite}
+  @keyframes flow{0%{top:4px;opacity:0}6%{opacity:1}94%{opacity:1}100%{top:calc(100% - 14px);opacity:0}}
+  .col-full.intro .tile{animation:rise .5s ease both;animation-delay:calc(var(--i,0)*38ms)}
+  @keyframes rise{from{opacity:0;transform:translateY(7px)}to{opacity:1;transform:none}}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="topbar">
+    <div class="eyebrow">Karpathy · nanoGPT · model.py</div>
+    <button class="theme-toggle" id="themeToggle" type="button" aria-label="Switch to light theme"></button>
+  </div>
+  <header class="head">
+    <h1 class="title">The forward pass of a 124M-parameter <span class="stream">GPT</span></h1>
+    <p class="lede">From token ids to next-token probabilities — every operation, with its exact code. The whole architecture sits on the left so you can take it in at once; hover any stage to spotlight it and read what it does.</p>
+    <div class="chips-row">
+      <span class="kchip">B = <b>4</b></span><span class="kchip">T = <b>1024</b></span><span class="kchip">n_embd = <b>768</b></span>
+      <span class="kchip">n_head = <b>12</b></span><span class="kchip">head = <b>64</b></span><span class="kchip">n_layer = <b>12</b></span>
+      <span class="kchip">vocab = <b>50304</b></span>
+    </div>
+    <div class="legend">
+      <span><span class="ldot" style="background:var(--attn)"></span>attention</span>
+      <span><span class="ldot" style="background:var(--mlp)"></span>MLP</span>
+      <span><span class="ldot" style="background:var(--slate)"></span>scaffolding</span>
+      <span><span class="ldot" style="background:var(--amb)"></span>residual stream</span>
+    </div>
+  </header>
+
+  <section class="example" aria-label="Worked example: predicting the word after 'The sky is'">
+    <div>
+      <div class="ex-eyebrow">Prompt</div>
+      <div class="ex-toks">
+        <div class="tok"><span class="w">The</span><span class="id">464</span></div>
+        <div class="tok"><span class="w">sky</span><span class="id">6766</span></div>
+        <div class="tok"><span class="w">is</span><span class="id">318</span></div>
+      </div>
+      <div class="ex-sub">one sequence — B = 1, T = 3</div>
+    </div>
+    <div class="ex-arrow">
+      <svg width="36" height="14" viewBox="0 0 36 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><line x1="1" y1="7" x2="33" y2="7"/><path d="M27 2l6 5-6 5"/></svg>
+      <span class="lab">GPT-2 · 124M</span>
+    </div>
+    <div class="ex-pred">
+      <div class="ex-eyebrow">Prediction — next token</div>
+      <div class="pred-head">
+        <span class="pred-tok"><span class="w">blue</span><span class="id">id 4171</span></span>
+        <span class="pred-caption"><b>blue</b> wins — <b>clear</b> a distant second, the rest barely register.</span>
+      </div>
+      <div class="ranks">
+        <div class="rank"><span class="rw">blue <span class="rid">4171</span></span><span class="rbar-wrap"><span class="rbar" style="width:58%;background:var(--amb)"></span></span><span class="rp">58%</span></div>
+        <div class="rank"><span class="rw">clear <span class="rid">1598</span></span><span class="rbar-wrap"><span class="rbar" style="width:13%;background:var(--slate)"></span></span><span class="rp">13%</span></div>
+        <div class="rank"><span class="rw">grey <span class="rid">13791</span></span><span class="rbar-wrap"><span class="rbar" style="width:8%;background:var(--slate)"></span></span><span class="rp">8%</span></div>
+        <div class="rank"><span class="rw">dark <span class="rid">3223</span></span><span class="rbar-wrap"><span class="rbar" style="width:6%;background:var(--slate)"></span></span><span class="rp">6%</span></div>
+        <div class="rank"><span class="rw">falling <span class="rid">7463</span></span><span class="rbar-wrap"><span class="rbar" style="width:5%;background:var(--slate)"></span></span><span class="rp">5%</span></div>
+      </div>
+      <div class="ranks-note">illustrative softmax over all 50,304 tokens — only the last position is read out</div>
+    </div>
+  </section>
+
+  <div class="layout">
+    <section class="col-full" aria-label="Full model architecture. Hover a stage to inspect it.">
+      <div class="spine"></div>
+      <div class="flowdot"></div>
+      <div class="col-inner" id="flow"></div>
+    </section>
+    <aside class="col-detail" id="detail" aria-live="polite"></aside>
+  </div>
+
+  <footer class="foot">
+    Faithful to Andrej Karpathy's <a href="https://github.com/karpathy/nanoGPT">nanoGPT</a> <code>model.py</code> (GPT-2 small). Static page — runs fully offline, nothing is sent anywhere.
+  </footer>
+</div>
+
+<script>
+let PUR='#8B86FF',TEA='#34D399',AMB='#F5A524',AMBD='#C98A1F';
+const THEME={
+  dark:{PUR:'#8B86FF',TEA:'#34D399',AMB:'#F5A524',AMBD:'#C98A1F'},
+  light:{PUR:'#5B4EE6',TEA:'#0E9F6E',AMB:'#D97706',AMBD:'#B45309'}
+};
+
+/* ---------- syntax highlight ---------- */
+function esc(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+function hlLine(line){let code=line,com='';const i=line.indexOf('#');if(i>=0){code=line.slice(0,i);com=line.slice(i);}let c=esc(code);c=c.replace(/('[^']*'|"[^"]*")/g,'<span class="st">$1</span>');c=c.replace(/\b(self|def|return|if|else|elif|for|in|is|not|and|or|None|True|False|assert|import|from|with|as|lambda|while)\b/g,'<span class="kw">$1</span>');return c+(com?('<span class="cm">'+esc(com)+'</span>'):'');}
+function hl(src){return src.trim().split('\n').map(hlLine).join('\n');}
+
+/* ---------- shared visual primitives (rich, used in detail panel) ---------- */
+function vec(n,hue){let s='<div style="display:flex;gap:2px;align-items:flex-end">';for(let i=0;i<n;i++){const h=8+Math.round(20*Math.abs(Math.sin(i*1.7+1)));const a=(0.45+0.5*Math.abs(Math.cos(i*0.9))).toFixed(2);s+=`<div style="width:7px;height:${h}px;background:${hue};opacity:${a};border-radius:1px"></div>`;}return s+'</div>';}
+function dimrow(w,color,label){return `<div style="display:flex;align-items:center;gap:8px;margin:5px 0"><div style="height:16px;width:${w}%;max-width:240px;background:${color};opacity:.85;border-radius:4px"></div><span style="font-size:11px;font-family:var(--font-mono);color:var(--color-text-secondary)">${label}</span></div>`;}
+const DOWN='<div style="color:var(--color-text-tertiary);font-size:13px;line-height:1;margin:1px 0 1px 2px"><i class="ti ti-arrow-down" aria-hidden="true"></i></div>';
+function nbars(hs,color){return `<div style="display:flex;gap:3px;align-items:flex-end;height:36px;flex:1">${hs.map(h=>`<div style="flex:1;height:${h}px;background:${color};opacity:.8;border-radius:2px"></div>`).join('')}</div>`;}
+function causalGrid(){const N=8,c=26,x0=8,y0=8,hi=5;let r=`<svg width="100%" viewBox="0 0 ${x0*2+N*c} ${y0*2+N*c}" role="img"><title>Causal attention mask</title><desc>An 8 by 8 grid where each query row is lit only on keys at or before its own position.</desc>`;for(let i=0;i<N;i++){for(let j=0;j<N;j++){const x=x0+j*c,y=y0+i*c;let fill='none',op='1',stroke='var(--color-border-tertiary)';if(j<=i){fill=AMB;stroke='var(--color-border-secondary)';op=(i===hi)?(0.32+0.62*(j/i)).toFixed(2):'0.18';}r+=`<rect x="${x}" y="${y}" width="${c-3}" height="${c-3}" rx="3" fill="${fill}" fill-opacity="${op}" stroke="${stroke}" stroke-width="0.5"/>`;}}r+=`<rect x="${x0-2}" y="${y0+hi*c-2}" width="${N*c}" height="${c}" rx="4" fill="none" stroke="${AMBD}" stroke-width="1"/>`;return r+'</svg>';}
+function blockViz(){return `<svg width="100%" viewBox="0 0 320 200" role="img"><title>Residual stream</title><desc>A vertical stream with two addition points adding an attention update and an MLP update.</desc><defs><marker id="arB" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="var(--paper-faint)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+<line x1="70" y1="14" x2="70" y2="190" stroke="var(--color-border-secondary)" stroke-width="2.5" marker-end="url(#arB)" fill="none"/>
+<text x="70" y="9" text-anchor="middle" font-size="11" fill="var(--color-text-tertiary)" font-family="var(--font-mono)">x</text>
+<circle cx="70" cy="72" r="11" fill="var(--color-background-secondary)" stroke="${PUR}" stroke-width="1.5"/><line x1="63" y1="72" x2="77" y2="72" stroke="${PUR}" stroke-width="1.5"/><line x1="70" y1="65" x2="70" y2="79" stroke="${PUR}" stroke-width="1.5"/>
+<line x1="86" y1="72" x2="150" y2="72" stroke="${PUR}" stroke-width="1.5" fill="none"/>
+<rect x="150" y="54" width="158" height="36" rx="8" fill="${PUR}" fill-opacity="0.14" stroke="${PUR}" stroke-width="0.5"/>
+<text x="229" y="73" text-anchor="middle" font-size="12" fill="var(--color-text-secondary)" font-family="var(--font-sans)">ln_1 + attention</text>
+<circle cx="70" cy="142" r="11" fill="var(--color-background-secondary)" stroke="${TEA}" stroke-width="1.5"/><line x1="63" y1="142" x2="77" y2="142" stroke="${TEA}" stroke-width="1.5"/><line x1="70" y1="135" x2="70" y2="149" stroke="${TEA}" stroke-width="1.5"/>
+<line x1="86" y1="142" x2="150" y2="142" stroke="${TEA}" stroke-width="1.5" fill="none"/>
+<rect x="150" y="124" width="158" height="36" rx="8" fill="${TEA}" fill-opacity="0.14" stroke="${TEA}" stroke-width="0.5"/>
+<text x="229" y="143" text-anchor="middle" font-size="12" fill="var(--color-text-secondary)" font-family="var(--font-sans)">ln_2 + MLP</text></svg>`;}
+function addViz(c){return `<svg width="100%" viewBox="0 0 320 110" role="img"><title>Residual add</title><desc>A skip connection and a sublayer output are summed.</desc><defs><marker id="arA" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="var(--paper-faint)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+<rect x="8" y="14" width="118" height="30" rx="7" fill="var(--color-border-tertiary)" fill-opacity="0.4" stroke="var(--color-border-secondary)" stroke-width="0.5"/><text x="67" y="33" text-anchor="middle" font-size="12" fill="var(--color-text-secondary)" font-family="var(--font-sans)">x  (skip)</text>
+<rect x="8" y="64" width="118" height="30" rx="7" fill="${c}" fill-opacity="0.16" stroke="${c}" stroke-width="0.5"/><text x="67" y="83" text-anchor="middle" font-size="12" fill="var(--color-text-secondary)" font-family="var(--font-sans)">sublayer out</text>
+<line x1="126" y1="29" x2="196" y2="50" stroke="var(--color-border-secondary)" stroke-width="1.5" marker-end="url(#arA)" fill="none"/><line x1="126" y1="79" x2="196" y2="58" stroke="var(--color-border-secondary)" stroke-width="1.5" marker-end="url(#arA)" fill="none"/>
+<circle cx="212" cy="54" r="12" fill="var(--color-background-secondary)" stroke="var(--color-text-secondary)" stroke-width="1.5"/><line x1="204" y1="54" x2="220" y2="54" stroke="var(--color-text-secondary)" stroke-width="1.5"/><line x1="212" y1="46" x2="212" y2="62" stroke="var(--color-text-secondary)" stroke-width="1.5"/>
+<line x1="224" y1="54" x2="252" y2="54" stroke="var(--color-border-secondary)" stroke-width="1.5" marker-end="url(#arA)" fill="none"/>
+<text x="294" y="58" text-anchor="middle" font-size="12" fill="var(--color-text-secondary)" font-family="var(--font-mono)">x'</text></svg>`;}
+
+function renderExtra(t){
+ if(t==='tokens'){const ex=[['The',464],['sky',6766],['is',318]];return `<div style="display:flex;gap:8px;flex-wrap:wrap">${ex.map(([w,id])=>`<span class="chip" style="flex-direction:column;display:inline-flex;align-items:center;gap:2px;padding:5px 10px"><b style="font-family:var(--font-sans);font-weight:600;color:var(--color-text-primary)">${w}</b><span style="color:var(--color-text-tertiary)">${id}</span></span>`).join('')}</div><div class="mini-note">The prompt <b style="color:var(--color-text-primary)">“The sky is”</b> becomes 3 integer ids — here <b style="color:var(--color-text-primary)">(B=1, T=3)</b>. Pure indices, no meaning yet.</div>`;}
+ if(t==='embed')return `<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><span class="chip">id 6766</span><i class="ti ti-arrow-right" style="color:var(--color-text-tertiary)" aria-hidden="true"></i><span class="chip" style="border-color:${PUR}">row 6766 = “ sky”</span><i class="ti ti-arrow-right" style="color:var(--color-text-tertiary)" aria-hidden="true"></i>${vec(18,PUR)}</div><div class="mini-note">Token 6766 (“ sky”) selects its learned 768-d row. 50304 rows total, reused at the output via weight tying.</div>`;
+ if(t==='pos')return `<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">${[0,1,2,3,4].map(v=>`<span class="chip">pos ${v}</span>`).join('')}<span style="color:var(--color-text-tertiary)">…</span></div><div class="mini-note">Position 5 always gets the same learned vector — that is the model's only sense of order.</div>`;
+ if(t==='residual-init')return `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><span class="chip">tok_emb (B,T,768)</span><span style="color:var(--color-text-tertiary)">+</span><span class="chip">pos_emb (T,768)</span><i class="ti ti-arrow-right" style="color:var(--color-text-tertiary)" aria-hidden="true"></i><span class="chip" style="border-color:${AMBD}">x (B,T,768)</span></div><div class="mini-note">x is the residual stream — it threads through all 12 blocks unchanged in shape.</div>`;
+ if(t==='block')return blockViz()+`<div class="mini-note">Each block writes a small correction onto the stream, never replacing it.</div>`;
+ if(t==='norm')return `<div style="display:flex;align-items:center;gap:10px">${nbars([10,30,18,34,13,26,21,32],'var(--color-text-tertiary)')}<i class="ti ti-arrow-right" style="color:var(--color-text-tertiary)" aria-hidden="true"></i>${nbars([22,24,21,23,22,24,21,23],'var(--color-text-secondary)')}</div><div class="mini-note">Each token's 768 features rescaled to mean 0, variance 1 — before the sublayer (pre-norm).</div>`;
+ if(t==='qkv')return dimrow(62,PUR,'x : 768')+DOWN+`<div style="display:flex;gap:6px">${['Q','K','V'].map(l=>`<div style="flex:1"><div style="height:16px;background:${PUR};opacity:.85;border-radius:4px"></div><div style="font-size:11px;text-align:center;color:var(--color-text-secondary);margin-top:3px;font-family:var(--font-mono)">${l} 768</div></div>`).join('')}</div><div class="mini-note">One fused linear (768 → 2304) builds query, key and value at once, then splits.</div>`;
+ if(t==='headsplit')return dimrow(100,'var(--color-border-secondary)','768')+DOWN+`<div style="display:flex;gap:3px">${Array.from({length:12}).map((_,i)=>`<div style="flex:1;height:24px;background:${PUR};opacity:${(0.55+0.035*i).toFixed(2)};border-radius:3px"></div>`).join('')}</div><div class="mini-note">12 heads × 64 dims. Each head attends independently, learning a different relation.</div>`;
+ if(t==='causal')return causalGrid()+`<div class="mini-note">Rows = query i, columns = key j. A cell is lit only when j ≤ i. The outlined row (query 5) attends to tokens 0–5; shade = softmax weight. The future is set to −∞.</div>`;
+ if(t==='merge')return `<div style="display:flex;gap:3px">${Array.from({length:12}).map((_,i)=>`<div style="flex:1;height:24px;background:${PUR};opacity:${(0.55+0.035*i).toFixed(2)};border-radius:3px"></div>`).join('')}</div>${DOWN}${dimrow(100,'var(--color-border-secondary)','768')}<div class="mini-note">Heads concatenated back to 768, then mixed by c_proj and added onto the stream.</div>`;
+ if(t==='add1')return addViz(PUR)+`<div class="mini-note">x + attention(x). The skip lets gradients flow straight through.</div>`;
+ if(t==='add2')return addViz(TEA)+`<div class="mini-note">x + mlp(x). Block done — x passes to the next of 12.</div>`;
+ if(t==='mlp')return dimrow(28,TEA,'768')+DOWN+dimrow(100,TEA,'3072  ·  GELU')+DOWN+dimrow(28,TEA,'768')+`<div class="mini-note">Per-token 2-layer net: expand 4×, non-linearity, contract. Most parameters live here.</div>`;
+ if(t==='logits')return dimrow(45,PUR,'768')+DOWN+`<div style="display:flex;gap:1px;align-items:flex-end;height:42px">${Array.from({length:48}).map((_,i)=>{const p=i===31;const h=p?40:(4+Math.round(8*Math.abs(Math.sin(i*0.9))));return `<div style="flex:1;height:${h}px;background:${p?AMB:'var(--color-border-secondary)'};border-radius:1px"></div>`;}).join('')}</div><div class="mini-note">A score for each of 50304 tokens. The tall bar is id <b style="color:var(--color-text-primary)">4171 — “ blue”</b>. Weights shared with the input embedding (weight tying).</div>`;
+ if(t==='sample'){const probs=[['blue',58,4171],['clear',13,1598],['grey',8,13791],['dark',6,3223],['falling',5,7463]];return `<div style="display:flex;gap:9px;align-items:flex-end;height:66px">${probs.map(([w,p,id],i)=>`<div style="flex:1;text-align:center"><div style="height:${Math.round(52*p/58)}px;background:${i===0?AMB:'var(--color-border-secondary)'};border-radius:3px 3px 0 0"></div><div style="font-size:11px;color:var(--color-text-secondary);margin-top:4px;font-family:var(--font-mono)">${w}</div><div style="font-size:9.5px;color:var(--color-text-tertiary);font-family:var(--font-mono)">${id}</div></div>`).join('')}</div><div class="mini-note">Softmax over the vocab, scaled by temperature. <b style="color:var(--color-text-primary)">“ blue” (4171)</b> wins → sample it, append → <b style="color:var(--color-text-primary)">“The sky is blue.”</b> Feed back in and repeat.</div>`;}
+ return '';
+}
+
+/* ---------- compact visuals (used in the left tiles) ---------- */
+function cbar(w,c,h){return `<div style="height:${h}px;width:${w}%;background:${c};opacity:.85;border-radius:3px"></div>`;}
+function seg(n,c){let s='<div style="display:flex;gap:2px">';for(let i=0;i<n;i++)s+=`<div style="flex:1;height:18px;background:${c};opacity:${(0.5+0.04*i).toFixed(2)};border-radius:2px"></div>`;return s+'</div>';}
+function vb(arr,c,mh){const m=Math.max.apply(null,arr);return `<div style="display:flex;gap:2px;align-items:flex-end;height:${mh}px">${arr.map(h=>`<div style="flex:1;height:${Math.max(2,Math.round(mh*h/m))}px;background:${c};opacity:.8;border-radius:2px"></div>`).join('')}</div>`;}
+function chips(a){return `<div style="display:flex;gap:5px;flex-wrap:wrap">${a.map(v=>`<span class="chip">${v}</span>`).join('')}</div>`;}
+function mini(t){
+ switch(t){
+  case 'tokens': return chips([464,6766,318]);
+  case 'embed': return vec(9,PUR);
+  case 'pos': return chips(['0','1','2','…']);
+  case 'residual-init': return cbar(82,AMB,13);
+  case 'block': return `<svg width="56" height="42" viewBox="0 0 56 42"><line x1="8" y1="5" x2="8" y2="37" stroke="var(--line2)" stroke-width="2"/><circle cx="8" cy="15" r="4" fill="none" stroke="${PUR}" stroke-width="1.5"/><circle cx="8" cy="29" r="4" fill="none" stroke="${TEA}" stroke-width="1.5"/><text x="18" y="18" font-size="10" fill="var(--paper-faint)" font-family="var(--font-mono)">attn</text><text x="18" y="32" font-size="10" fill="var(--paper-faint)" font-family="var(--font-mono)">mlp</text></svg>`;
+  case 'norm': return `<div style="display:flex;align-items:center;gap:7px">${vb([5,13,8,15,6,12],'var(--paper-faint)',18)}<span style="color:var(--paper-faint);font-size:11px">→</span>${vb([10,11,10,11,10,11],'var(--paper-dim)',18)}</div>`;
+  case 'qkv': return `<div>${cbar(72,PUR,11)}<div style="display:flex;gap:3px;margin-top:4px">${[0,1,2].map(()=>`<div style="flex:1;height:9px;background:${PUR};opacity:.8;border-radius:2px"></div>`).join('')}</div></div>`;
+  case 'headsplit': return seg(12,PUR);
+  case 'causal': return `<div style="max-width:128px">${causalGrid()}</div>`;
+  case 'merge': return seg(12,PUR);
+  case 'add1':
+  case 'add2': return `<svg width="62" height="34" viewBox="0 0 62 34"><line x1="6" y1="8" x2="28" y2="17" stroke="var(--line2)" stroke-width="1.5"/><line x1="6" y1="26" x2="28" y2="17" stroke="var(--line2)" stroke-width="1.5"/><circle cx="34" cy="17" r="8" fill="none" stroke="var(--slate)" stroke-width="1.5"/><line x1="29" y1="17" x2="39" y2="17" stroke="var(--slate)" stroke-width="1.5"/><line x1="34" y1="12" x2="34" y2="22" stroke="var(--slate)" stroke-width="1.5"/><line x1="42" y1="17" x2="56" y2="17" stroke="var(--line2)" stroke-width="1.5"/></svg>`;
+  case 'mlp': return `<div style="display:flex;flex-direction:column;gap:3px">${cbar(30,TEA,8)}${cbar(100,TEA,8)}${cbar(30,TEA,8)}</div>`;
+  case 'logits': return `<div style="display:flex;gap:1px;align-items:flex-end;height:30px">${Array.from({length:22}).map((_,i)=>{const p=i===14;const h=p?28:(3+Math.round(7*Math.abs(Math.sin(i*0.9))));return `<div style="flex:1;height:${h}px;background:${p?AMB:'var(--line2)'};border-radius:1px"></div>`;}).join('')}</div>`;
+  case 'sample': return `<div style="display:flex;gap:4px;align-items:flex-end;height:30px">${[28,15,11,7].map((h,i)=>`<div style="flex:1;height:${h}px;background:${i===0?AMB:'var(--line2)'};border-radius:2px 2px 0 0"></div>`).join('')}</div>`;
+ }
+ return '';
+}
+
+/* ---------- the model ---------- */
+const NODES={
+ input:{name:'Token ids',badge:'B,T',fam:'gray',label:'Token ids',shape:['—','(B, T)'],extra:'tokens',code:`def forward(self, idx, targets=None):\n    b, t = idx.size()        # idx holds integer token ids`,explain:'A batch of B sequences, each T tokens long — here just the prompt “The sky is”, so (B, T) = (1, 3). These are plain indices into the vocabulary.'},
+ wte:{name:'Token embedding',badge:'B,T,768',fam:'gray',label:'Token embedding (wte)',shape:['(B, T)','(B, T, 768)'],extra:'embed',code:`self.wte = nn.Embedding(config.vocab_size, config.n_embd)\ntok_emb = self.wte(idx)      # (B, T, 768)`,explain:'Each token id looks up a learned 768-d vector from a 50304-row table. This same matrix is reused at the very end.'},
+ wpe:{name:'Position embedding',badge:'T,768',fam:'gray',label:'Position embedding (wpe)',shape:['(T,)','(T, 768)'],extra:'pos',code:`self.wpe = nn.Embedding(config.block_size, config.n_embd)\npos = torch.arange(0, t, device=device)   # 0,1,...,T-1\npos_emb = self.wpe(pos)      # (T, 768)`,explain:'Attention has no built-in sense of order, so a learned vector for each position is added in.'},
+ sum:{name:'Add + dropout',badge:'B,T,768',fam:'gray',label:'Add + dropout',shape:['(B,T,768) + (T,768)','(B, T, 768)'],extra:'residual-init',code:`x = self.drop(tok_emb + pos_emb)\n# broadcast-add over the batch -> the residual stream`,explain:'Token meaning and position are summed into one tensor: the residual stream that flows through every block.'},
+ block:{name:'Transformer block',badge:'B,T,768',fam:'gray',label:'Transformer block (×12)',shape:['(B, T, 768)','(B, T, 768)'],extra:'block',code:`def forward(self, x):\n    x = x + self.attn(self.ln_1(x))   # attention sublayer\n    x = x + self.mlp(self.ln_2(x))    # MLP sublayer\n    return x`,explain:'The repeating unit, stacked 12 deep. Two sublayers, each normalized first and added back onto the stream.'},
+ ln1:{name:'LayerNorm ln_1',badge:'B,T,768',fam:'gray',label:'LayerNorm (ln_1)',shape:['(B, T, 768)','(B, T, 768)'],extra:'norm',code:`def forward(self, input):\n    return F.layer_norm(input, self.weight.shape,\n                        self.weight, self.bias, 1e-5)`,explain:'Pre-norm: normalize each token to mean 0 / var 1 before the sublayer. More stable than normalizing after. Bias is optional.'},
+ cattn:{name:'QKV projection',badge:'3×768',fam:'purple',label:'QKV projection (c_attn)',shape:['(B, T, 768)','3 × (B, T, 768)'],extra:'qkv',code:`self.c_attn = nn.Linear(768, 3 * 768)\nq, k, v = self.c_attn(x).split(768, dim=2)`,explain:'One fused linear builds query, key and value for every token at once (768→2304), then splits into three.'},
+ heads:{name:'Split heads',badge:'B,12,T,64',fam:'purple',label:'Split into heads',shape:['(B, T, 768)','(B, 12, T, 64)'],extra:'headsplit',code:`k = k.view(B, T, 12, 64).transpose(1, 2)  # (B,12,T,64)\nq = q.view(B, T, 12, 64).transpose(1, 2)\nv = v.view(B, T, 12, 64).transpose(1, 2)`,explain:'The 768 channels are carved into 12 heads of 64. Each head attends independently and can learn a different relationship.'},
+ attn:{name:'Causal attention',badge:'T×T',fam:'purple',label:'Causal attention',shape:['(B, 12, T, 64)','(B, 12, T, 64)'],extra:'causal',code:`att = (q @ k.transpose(-2, -1)) / math.sqrt(64)\natt = att.masked_fill(mask == 0, float('-inf'))\natt = F.softmax(att, dim=-1)\ny = att @ v\n# PyTorch >= 2.0 fuses this into one FlashAttention call`,explain:'Each query dots every key → a T×T grid, scaled by 1/√64. A causal mask hides the future; softmax turns scores into weights; multiply by values to mix.'},
+ cproj:{name:'Output projection',badge:'B,T,768',fam:'purple',label:'Output projection (c_proj)',shape:['(B, 12, T, 64)','(B, T, 768)'],extra:'merge',code:`y = y.transpose(1, 2).contiguous().view(B, T, 768)\ny = self.resid_dropout(self.c_proj(y))`,explain:'Heads are concatenated back to 768 and mixed by a final linear, ready to be added onto the stream.'},
+ add1:{name:'Add (residual)',badge:'B,T,768',fam:'gray',label:'Add (residual)',shape:['(B, T, 768)','(B, T, 768)'],extra:'add1',code:`x = x + self.attn(self.ln_1(x))`,explain:'The attention output is added back, not replacing x. This skip connection lets gradients flow straight through.'},
+ ln2:{name:'LayerNorm ln_2',badge:'B,T,768',fam:'gray',label:'LayerNorm (ln_2)',shape:['(B, T, 768)','(B, T, 768)'],extra:'norm',code:`def forward(self, input):\n    return F.layer_norm(input, self.weight.shape,\n                        self.weight, self.bias, 1e-5)`,explain:'The same normalization, now applied before the MLP sublayer.'},
+ mlp:{name:'MLP',badge:'B,T,768',fam:'teal',label:'MLP',shape:['(B, T, 768)','(B, T, 768)'],extra:'mlp',code:`self.c_fc   = nn.Linear(768, 4 * 768)   # 768 -> 3072\nself.c_proj = nn.Linear(4 * 768, 768)   # 3072 -> 768\nx = self.c_proj(self.gelu(self.c_fc(x)))`,explain:'A per-token 2-layer net: expand to 3072, GELU, contract back. Most of the model’s parameters and "knowledge" live here.'},
+ add2:{name:'Add (residual)',badge:'B,T,768',fam:'gray',label:'Add (residual)',shape:['(B, T, 768)','(B, T, 768)'],extra:'add2',code:`x = x + self.mlp(self.ln_2(x))`,explain:'MLP output added back. After this the block is done and x passes to the next of the 12 blocks.'},
+ lnf:{name:'Final LayerNorm',badge:'B,T,768',fam:'gray',label:'Final LayerNorm (ln_f)',shape:['(B, T, 768)','(B, T, 768)'],extra:'norm',code:`x = self.transformer.ln_f(x)`,explain:'One last normalization after all 12 blocks, before reading out predictions.'},
+ head:{name:'LM head',badge:'B,T,50304',fam:'gray',label:'LM head',shape:['(B, T, 768)','(B, T, 50304)'],extra:'logits',code:`self.lm_head = nn.Linear(768, vocab_size, bias=False)\nself.wte.weight = self.lm_head.weight    # weight tying\nlogits = self.lm_head(x)     # (B, T, 50304)`,explain:'Projects each 768-d vector to a score over all 50304 tokens. For “The sky is”, the largest score lands on id 4171 (“ blue”). Shares weights with wte, saving ~40M params and tying input/output representations.'},
+ out:{name:'Sample next token',badge:'B,T+1',fam:'gray',label:'Sample next token',shape:['(B, T, 50304)','(B, T+1)'],extra:'sample',code:`logits = logits[:, -1, :] / temperature\nprobs = F.softmax(logits, dim=-1)\nidx_next = torch.multinomial(probs, 1)\nidx = torch.cat((idx, idx_next), dim=1)`,explain:'At generation only the last position matters: scale by temperature, softmax, sample one token (“ blue”), append → “The sky is blue”, then feed the longer sequence back in.'}
+};
+
+const KIND={input:'input',wte:'embedding',wpe:'embedding',sum:'residual stream',block:'the repeating unit',ln1:'normalization',cattn:'self-attention',heads:'self-attention',attn:'self-attention',cproj:'self-attention',add1:'residual',ln2:'normalization',mlp:'feed-forward',add2:'residual',lnf:'normalization',head:'readout',out:'generation'};
+function famColor(f){return f==='purple'?'var(--attn)':f==='teal'?'var(--mlp)':'var(--slate)';}
+function famDot(id,f){if(id==='sum'||id==='add1'||id==='add2')return '<span class="fop">⊕</span>';return `<span class="fdot" style="background:${famColor(f)}"></span>`;}
+
+/* ---------- build the left column ---------- */
+const FLOW=['input','wte','wpe','sum',
+  {group:['ln1',{region:'self-attention',items:['cattn','heads','attn','cproj']},'add1','ln2','mlp','add2']},
+  'lnf','head','out'];
+const order=[];
+let idx=0;
+function tile(id){const n=NODES[id];order.push(id);const i=idx++;return `<div class="tile" data-node="${id}" tabindex="0" role="button" aria-label="${n.label}" style="--i:${i}"><div class="t-head">${famDot(id,n.fam)}<span class="t-name">${n.name}</span><span class="t-shape">${n.badge}</span></div><div class="t-viz">${mini(n.extra)}</div></div>`;}
+function build(){
+  order.length=0; idx=0;
+  let html='';
+  FLOW.forEach(item=>{
+    if(typeof item==='string'){html+=tile(item);return;}
+    if(item.group){
+      order.push('block');const i=idx++;const bn=NODES.block;
+      let inner='';
+      item.group.forEach(b=>{
+        if(typeof b==='string'){inner+=tile(b);}
+        else if(b.region){inner+=`<div class="region"><div class="rlabel">${b.region}</div>${b.items.map(tile).join('')}</div>`;}
+      });
+      html+=`<div class="bgroup"><div class="tile bhead" data-node="block" tabindex="0" role="button" aria-label="${bn.label}" style="--i:${i}"><div class="t-head">${famDot('block',bn.fam)}<span class="t-name">${bn.name}</span><span class="bx">×12</span></div><div class="t-viz">${mini('block')}</div></div>${inner}</div>`;
+    }
+  });
+  document.getElementById('flow').innerHTML=html;
+}
+
+/* ---------- detail panel ---------- */
+const col=document.querySelector('.col-full');
+const detail=document.getElementById('detail');
+let current=null,lastId=null;
+
+const OVERVIEW=`<div class="d-eyebrow" style="color:var(--slate)">GPT-2 small · 124M parameters</div>
+<div class="d-title">The whole forward pass</div>
+<div class="d-shape">idx (B, T) <span class="ar">→</span> logits (B, T, 50304)</div>
+<p class="d-explain">Twelve identical blocks read and write one shared <b>residual stream</b>. Each block adds an attention update — tokens look at each other — then an MLP update, where every token thinks on its own.</p>
+<pre class="ascii">idx (B,T)
+  │
+ wte ─┐
+ wpe ─┴─▶  x  (B, T, 768)   ← residual stream
+                │
+   ┌────────────┴── ×12 blocks ──┐
+   │  x += attn( ln_1(x) )        │
+   │  x += mlp ( ln_2(x) )        │
+   └────────────┬─────────────────┘
+                ▼  ln_f
+         lm_head  (tied to wte)
+                ▼
+   logits (B, T, 50304) ─▶ softmax ─▶ sample</pre>
+<p class="hint">Follow the example above — <b style="color:var(--paper)">“The sky is”</b> → <b style="color:var(--paper)">blue</b> — through each stage: hover any tile on the left to spotlight it and read its code, tensor shapes, and a small picture of what it does.</p>`;
+
+function showOverview(){detail.innerHTML=OVERVIEW;current=null;document.querySelectorAll('.tile').forEach(e=>e.classList.remove('cur'));}
+
+function setCurrent(id){
+  const n=NODES[id];if(!n)return;
+  document.querySelectorAll('.tile').forEach(e=>e.classList.toggle('cur',e.dataset.node===id));
+  const sh=n.shape?`<div class="d-shape">${n.shape[0]} <span class="ar">→</span> ${n.shape[1]}</div>`:'';
+  const ex=n.extra?`<div class="extra">${renderExtra(n.extra)}</div>`:'';
+  detail.innerHTML=`<div class="d-eyebrow" style="color:${famColor(n.fam)}">${KIND[id]||''}</div><div class="d-title">${n.label}</div>${sh}<pre class="code"><code>${hl(n.code)}</code></pre><p class="d-explain">${n.explain}</p>${ex}`;
+  current=id;
+}
+
+function clearHot(){col.querySelectorAll('.tile.hot').forEach(e=>e.classList.remove('hot'));}
+
+col.addEventListener('mouseover',e=>{const t=e.target.closest('.tile');if(!t||!col.contains(t))return;col.classList.add('spotlight');if(t.dataset.node!==lastId){lastId=t.dataset.node;clearHot();t.classList.add('hot');setCurrent(t.dataset.node);}});
+col.addEventListener('mouseleave',()=>{col.classList.remove('spotlight');clearHot();lastId=null;});
+col.addEventListener('click',e=>{const t=e.target.closest('.tile');if(!t)return;setCurrent(t.dataset.node);});
+col.addEventListener('focusin',e=>{const t=e.target.closest('.tile');if(!t)return;clearHot();t.classList.add('hot');col.classList.add('spotlight');lastId=t.dataset.node;setCurrent(t.dataset.node);});
+col.addEventListener('focusout',e=>{if(!col.contains(e.relatedTarget)){col.classList.remove('spotlight');clearHot();lastId=null;}});
+col.addEventListener('keydown',e=>{const t=e.target.closest('.tile');if(!t)return;const i=order.indexOf(t.dataset.node);
+  if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();const j=e.key==='ArrowDown'?Math.min(order.length-1,i+1):Math.max(0,i-1);const nx=col.querySelector('[data-node="'+order[j]+'"]');if(nx)nx.focus();}
+  else if(e.key==='Enter'||e.key===' '){e.preventDefault();setCurrent(t.dataset.node);}});
+
+/* ---------- theme ---------- */
+const ICON={
+  moon:'<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"/></svg>',
+  sun:'<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4.2"/><path d="M12 1.8v2.4M12 19.8v2.4M4.3 4.3l1.7 1.7M18 18l1.7 1.7M1.8 12h2.4M19.8 12h2.4M4.3 19.7l1.7-1.7M18 6l1.7-1.7"/></svg>'
+};
+const toggle=document.getElementById('themeToggle');
+let theme='dark';
+function applyConsts(t){PUR=THEME[t].PUR;TEA=THEME[t].TEA;AMB=THEME[t].AMB;AMBD=THEME[t].AMBD;}
+function updateToggle(){const toLight=theme==='dark';toggle.innerHTML=(toLight?ICON.sun:ICON.moon)+'<span>'+(toLight?'Light':'Dark')+'</span>';const lbl='Switch to '+(toLight?'light':'dark')+' theme';toggle.setAttribute('aria-label',lbl);toggle.setAttribute('title',lbl);}
+function setTheme(t){theme=t;document.documentElement.setAttribute('data-theme',t);applyConsts(t);build();if(current)setCurrent(current);else showOverview();updateToggle();}
+toggle.addEventListener('click',()=>setTheme(theme==='dark'?'light':'dark'));
+
+/* ---------- init ---------- */
+document.documentElement.setAttribute('data-theme','dark');
+col.classList.add('intro');
+build();
+showOverview();
+updateToggle();
+setTimeout(()=>col.classList.remove('intro'),1300);
+</script>
+</body>
+</html>
