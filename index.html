@@ -425,14 +425,15 @@ const ICON={
   sun:'<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4.2"/><path d="M12 1.8v2.4M12 19.8v2.4M4.3 4.3l1.7 1.7M18 18l1.7 1.7M1.8 12h2.4M19.8 12h2.4M4.3 19.7l1.7-1.7M18 6l1.7-1.7"/></svg>'
 };
 const toggle=document.getElementById('themeToggle');
-let theme='dark';
+let theme='light';
 function applyConsts(t){PUR=THEME[t].PUR;TEA=THEME[t].TEA;AMB=THEME[t].AMB;AMBD=THEME[t].AMBD;}
 function updateToggle(){const toLight=theme==='dark';toggle.innerHTML=(toLight?ICON.sun:ICON.moon)+'<span>'+(toLight?'Light':'Dark')+'</span>';const lbl='Switch to '+(toLight?'light':'dark')+' theme';toggle.setAttribute('aria-label',lbl);toggle.setAttribute('title',lbl);}
 function setTheme(t){theme=t;document.documentElement.setAttribute('data-theme',t);applyConsts(t);build();if(current)setCurrent(current);else showOverview();updateToggle();}
 toggle.addEventListener('click',()=>setTheme(theme==='dark'?'light':'dark'));
 
 /* ---------- init ---------- */
-document.documentElement.setAttribute('data-theme','dark');
+document.documentElement.setAttribute('data-theme','light');
+applyConsts('light');
 col.classList.add('intro');
 build();
 showOverview();
